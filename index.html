@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Flying Shooter - Advanced</title>
+<style>
+  body {
+    margin: 0; overflow: hidden; background: black;
+    font-family: monospace;
+    user-select: none;
+  }
+  canvas {
+    display: block;
+    background: #87ceeb;
+  }
+  #hud {
+    position: fixed;
+    top: 10px; left: 10px;
+    color: white;
+    font-size: 18px;
+    z-index: 10;
+  }
+  #controls {
+    position: fixed;
+    top: 10px; right: 10px;
+    color: white;
+    font-size: 18px;
+    z-index: 10;
+    user-select: none;
+  }
+  button {
+    font-size: 16px;
+    margin-left: 8px;
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  Score: <span id="score">0</span> &nbsp;&nbsp;
+  Health: <span id="health">5</span> &nbsp;&nbsp;
+  Shockwaves Left: <span id="shockwaveCount">2</span> &nbsp;&nbsp;
+  Difficulty: <span id="difficulty">Easy</span> &nbsp;&nbsp;
+  Weather: <span id="weatherDisplay">Sunny</span>
+</div>
+
+<div id="controls">
+  <button id="pauseBtn">Pause</button>
+  <button id="muteBtn">Mute</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+(() => {
+  const canvas = document.getElementById("gameCanvas");
+  const ctx = canvas.getContext("2d");
+
+  let W, H;
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W;
+    canvas.height = H;
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  // --- Sound helper ---
+  class Sound {
+    constructor(src, loop = false, volume = 1) {
+      this.audio = new Audio(src);
+      this.audio.loop = loop;
+      this.audio.volume = volume;
+    }
+    play() { this.audio.currentTime = 0; this.audio.play(); }
+    stop() { this.audio.pause(); }
+    setVolume(v) { this.audio.volume = v; }
+  }
+
+  const sounds = {
+    shoot: new Sound("https://cdn.jsdelivr.net/gh/freecodecamp/cdn@main/build/testable-projects-fcc/audio/BeepSound.wav", false, 0.4),
+    explosion: new Sound("https://cdn.jsdelivr.net/gh/freecodecamp/cdn@main/build/testable-projects-fcc/audio/HitSound.wav", false, 0.5),
+    shockwave: new Sound("https://cdn.jsdelivr.net/gh/freecodecamp/cdn@main/build/testable-projects-fcc/audio/Success.wav", false, 0.5),
+    bgMusic: new Sound("https://cdn.jsdelivr.net/gh/freecodecamp/cdn@main/build/testable-projects-fcc/audio/USArrest_Loop.mp3", true, 0.15),
+  };
+
+  // HUD Elements
+  const hud = {
+    score: document.getElementById("score"),
+    health: document.getElementById("health"),
+    shockwaveCount: document.getElementById("shockwaveCount"),
+    difficulty: document.getElementById("difficulty"),
+    weatherDisplay: document.getElementById("weatherDisplay"),
+  };
+  const pauseBtn = document.getElementById("pauseBtn");
+  const muteBtn = document.getElementById("muteBtn");
+
+  // Game State
+  let paused = false;
+  let muted = false;
+
+  // Player
+  const player = {
+    x: 100,
+    y: H / 2,
+    width: 50,
+    height: 40,
+    maxSpeed: 7,
+    acc: 0.5,
+    dec: 0.3,
+    vx: 0,
+    vy: 0,
+    health: 5,
+    color: "#ff4444",
+    flashTime: 0,
+  };
+
+  // Gameplay variables
+  let bullets = [];
+  let enemies = [];
+  let shockwaves = [];
+  let powerUps = [];
+  let score = 0;
+  let shockwaveUses = 2;
+  let difficulty = "easy";
+  let enemySpawnRate = 0.015;
+  let enemySpeedMin = 2.5;
+  let enemySpeedMax = 4.5;
+  let highScore = localStorage.getItem("flyingShooterHighScore") || 0;
+
+  // Weather & background
+  let weather = "sunny";
+  let stars = [];
+  let clouds = [];
+  const maxClouds = 12;
+
+  // Raindrop Class
+  class Raindrop {
+    constructor() {
+      this.x = Math.random() * W;
+      this.y = Math.random() * -H;
+      this.length = 10 + Math.random() * 15;
+      this.speed = 4 + Math.random() * 6;
+      this.drift = (Math.random() - 0.5) * 1.5;
+      this.opacity = 0.3 + Math.random() * 0.7;
+      this.splashTimer = 0;
+      this.splashX = 0;
+      this.splashY = 0;
+    }
+    update() {
+      this.x += this.drift;
+      this.y += this.speed;
+      if (this.y > H - 5 && this.splashTimer <= 0) {
+        this.splashTimer = 10;
+        this.splashX = this.x;
+        this.splashY = H - 5;
+        this.y = Math.random() * -100;
+        this.x = Math.random() * W;
+      }
+      if (this.splashTimer > 0) this.splashTimer--;
+    }
+    draw(ctx) {
+      ctx.strokeStyle = `rgba(173,216,230,${this.opacity})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(this.x, this.y);
+      ctx.lineTo(this.x - this.drift * 2, this.y - this.length);
+      ctx.stroke();
+      if (this.splashTimer > 0) {
+        ctx.fillStyle = `rgba(173,216,230,${this.splashTimer / 10})`;
+        ctx.beginPath();
+        ctx.arc(this.splashX, this.splashY, 5 * (this.splashTimer / 10), 0, Math.PI, true);
+        ctx.fill();
+      }
+    }
+  }
+  const raindrops = [];
+  for (let i = 0; i < 150; i++) raindrops.push(new Raindrop());
+
+  // Star Class (night)
+  class Star {
+    constructor() {
+      this.x = Math.random() * W;
+      this.y = Math.random() * H * 0.6;
+      this.radius = Math.random() * 1.5 + 0.5;
+      this.twinkleSpeed = 0.02 + Math.random() * 0.03;
+      this.opacity = Math.random();
+      this.increasing = Math.random() > 0.5;
+    }
+    update() {
+      if (this.increasing) {
+        this.opacity += this.twinkleSpeed;
+        if (this.opacity >= 1) this.increasing = false;
+      } else {
+        this.opacity -= this.twinkleSpeed;
+        if (this.opacity <= 0.1) this.increasing = true;
+      }
+    }
+    draw(ctx) {
+      ctx.fillStyle = `rgba(255,255,255,${this.opacity})`;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  stars.length = 100;
+  for (let i = 0; i < 100; i++) stars[i] = new Star();
+
+  // Cloud Class (sunny)
+  class Cloud {
+    constructor() {
+      this.x = Math.random() * W;
+      this.y = Math.random() * H * 0.4;
+      this.speed = 0.2 + Math.random() * 0.3;
+      this.size = 60 + Math.random() * 50;
+      this.opacity = 0.5 + Math.random() * 0.3;
+    }
+    update() {
+      this.x += this.speed;
+      if (this.x - this.size > W) this.x = -this.size;
+    }
+    draw(ctx) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${this.opacity})`;
+      ctx.beginPath();
+      ctx.ellipse(this.x, this.y, this.size, this.size * 0.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  for (let i = 0; i < maxClouds; i++) clouds.push(new Cloud());
+
+  // Utility
+  function degToRad(deg) { return (deg * Math.PI) / 180; }
+
+  // Enemy Class (shuriken)
+  class Enemy {
+    constructor(type = "shuriken") {
+      this.x = W + 50;
+      this.y = Math.random() * (H - 60) + 30;
+      this.size = type === "big" ? 50 : 40;
+      this.speed = enemySpeedMin + Math.random() * (enemySpeedMax - enemySpeedMin);
+      this.rotation = Math.random() * 360;
+      this.rotationSpeed = (Math.random() * 4 + 2) * (Math.random() < 0.5 ? 1 : -1);
+      this.type = type;
+      this.health = type === "big" ? 3 : 1;
+      this.color = type === "big" ? "#ffaa00" : "orange";
+    }
+    update() {
+      this.x -= this.speed;
+      this.rotation += this.rotationSpeed;
+    }
+    draw(ctx) {
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.rotate(degToRad(this.rotation));
+      ctx.fillStyle = this.color;
+      ctx.strokeStyle = "black";
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 4; i++) {
+        ctx.rotate(degToRad(90));
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(this.size * 0.1, -this.size * 0.5);
+        ctx.lineTo(0, -this.size * 0.4);
+        ctx.lineTo(-this.size * 0.1, -this.size * 0.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  // Bullet class
+  class Bullet {
+    constructor(x, y) {
+      this.x = x;
+      this.y = y;
+      this.radius = 6;
+      this.speed = 12;
+      this.color = "yellow";
+    }
+    update() {
+      this.x += this.speed;
+    }
+    draw(ctx) {
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Shockwave class
+  class Shockwave {
+    constructor(x, y) {
+      this.x = x;
+      this.y = y;
+      this.radius = 0;
+      this.maxRadius = Math.max(W, H) * 1.5;
+      this.lineWidth = 8;
+      this.opacity = 0.7;
+    }
+    update() {
+      this.radius += 20;
+      this.opacity -= 0.02;
+      return this.radius > this.maxRadius || this.opacity <= 0;
+    }
+    draw(ctx) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(0, 255, 255, ${this.opacity})`;
+      ctx.lineWidth = this.lineWidth;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Controls & HUD
+  const keys = {};
+
+  window.addEventListener("keydown", e => {
+    keys[e.code] = true;
+    if (paused) return;
+    if (e.code === "KeyZ") setWeather("sunny");
+    else if (e.code === "KeyX") setWeather("night");
+    else if (e.code === "KeyC") setWeather("rainy");
+    else if (e.code === "KeyR") resetGame();
+    else if (e.code === "Digit1") setDifficulty("easy");
+    else if (e.code === "Digit2") setDifficulty("medium");
+    else if (e.code === "Digit3") setDifficulty("hard");
+  });
+
+  window.addEventListener("keyup", e => {
+    keys[e.code] = false;
+  });
+
+  canvas.addEventListener("mousedown", e => {
+    if (paused) return;
+    if (e.button === 0) {
+      // Shoot bullet
+      bullets.push(new Bullet(player.x + player.width / 2, player.y + player.height / 2));
+      if (!muted) sounds.shoot.play();
+    } else if (e.button === 2) {
+      // Shockwave
+      if (shockwaveUses > 0) {
+        shockwaveUses--;
+        if (!muted) sounds.shockwave.play();
+        score += enemies.length * 10;
+        enemies = [];
+        updateHUD();
+        shockwaves.push(new Shockwave(player.x + player.width / 2, player.y + player.height / 2));
+      }
+    }
+  });
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+
+  pauseBtn.addEventListener("click", () => {
+    paused = !paused;
+    pauseBtn.textContent = paused ? "Resume" : "Pause";
+    if (!paused && !muted) sounds.bgMusic.play();
+    else sounds.bgMusic.stop();
+  });
+
+  muteBtn.addEventListener("click", () => {
+    muted = !muted;
+    muteBtn.textContent = muted ? "Unmute" : "Mute";
+    if (muted) {
+      for (const s of Object.values(sounds)) s.stop();
+    } else {
+      if (!paused) sounds.bgMusic.play();
+    }
+  });
+
+  // Difficulty & weather
+  function setDifficulty(level) {
+    difficulty = level;
+    if (level === "easy") {
+      enemySpawnRate = 0.015;
+      enemySpeedMin = 2.5;
+      enemySpeedMax = 4.5;
+      player.health = 5;
+    } else if (level === "medium") {
+      enemySpawnRate = 0.03;
+      enemySpeedMin = 3.5;
+      enemySpeedMax = 5.5;
+      player.health = 4;
+    } else {
+      enemySpawnRate = 0.05;
+      enemySpeedMin = 4.5;
+      enemySpeedMax = 7.0;
+      player.health = 3;
+    }
+    shockwaveUses = 2;
+    resetPosition();
+    updateHUD();
+  }
+
+  function setWeather(w) {
+    weather = w;
+    updateHUD();
+  }
+
+  function resetPosition() {
+    player.x = 100;
+    player.y = H / 2;
+    player.vx = 0;
+    player.vy = 0;
+  }
+
+  function updateHUD() {
+    hud.score.textContent = score;
+    hud.health.textContent = player.health;
+    hud.shockwaveCount.textContent = shockwaveUses;
+    hud.difficulty.textContent = difficulty.charAt(0).toUpperCase() + difficulty.slice(1);
+    hud.weatherDisplay.textContent = weather.charAt(0).toUpperCase() + weather.slice(1);
+  }
+
+  // Reset game
+  function resetGame() {
+    bullets = [];
+    enemies = [];
+    shockwaves = [];
+    powerUps = [];
+    score = 0;
+    shockwaveUses = 2;
+    player.health = difficulty === "hard" ? 3 : difficulty === "medium" ? 4 : 5;
+    resetPosition();
+    updateHUD();
+  }
+
+  // Visual feedback on damage
+  function flashPlayer() {
+    if (player.flashTime > 0) {
+      player.flashTime--;
+      if (player.flashTime % 6 < 3) {
+        ctx.fillStyle = "white";
+        ctx.beginPath();
+        ctx.ellipse(player.x + player.width / 2, player.y + player.height / 2, player.width / 2 + 6, player.height / 2 + 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // Draw player as a cool spaceship shape
+  function drawPlayer() {
+    ctx.save();
+    ctx.translate(player.x + player.width / 2, player.y + player.height / 2);
+
+    // Flash effect
+    if (player.flashTime > 0 && player.flashTime % 6 < 3) {
+      ctx.fillStyle = "white";
+    } else {
+      ctx.fillStyle = player.color;
+    }
+
+    // Body
+    ctx.beginPath();
+    ctx.moveTo(-player.width / 2, player.height / 2);
+    ctx.lineTo(0, -player.height / 2);
+    ctx.lineTo(player.width / 2, player.height / 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // Cockpit
+    ctx.fillStyle = "cyan";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, player.width / 6, player.height / 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // Update player velocity with smooth acceleration and deceleration
+  function updatePlayerMovement() {
+    if (keys["KeyW"]) player.vy -= player.acc;
+    else if (keys["KeyS"]) player.vy += player.acc;
+    else {
+      // Decelerate Y velocity
+      if (player.vy > 0) player.vy = Math.max(0, player.vy - player.dec);
+      else if (player.vy < 0) player.vy = Math.min(0, player.vy + player.dec);
+    }
+
+    if (keys["KeyA"]) player.vx -= player.acc;
+    else if (keys["KeyD"]) player.vx += player.acc;
+    else {
+      // Decelerate X velocity
+      if (player.vx > 0) player.vx = Math.max(0, player.vx - player.dec);
+      else if (player.vx < 0) player.vx = Math.min(0, player.vx + player.dec);
+    }
+
+    // Clamp speed
+    player.vx = Math.min(player.maxSpeed, Math.max(-player.maxSpeed, player.vx));
+    player.vy = Math.min(player.maxSpeed, Math.max(-player.maxSpeed, player.vy));
+
+    // Update position
+    player.x += player.vx;
+    player.y += player.vy;
+
+    // Clamp position inside canvas
+    player.x = Math.max(0, Math.min(W - player.width, player.x));
+    player.y = Math.max(0, Math.min(H - player.height, player.y));
+  }
+
+  // Spawn enemies based on difficulty
+  function spawnEnemies() {
+    if (Math.random() < enemySpawnRate) {
+      // 15% chance for a big enemy with 3 health
+      if (Math.random() < 0.15) enemies.push(new Enemy("big"));
+      else enemies.push(new Enemy());
+    }
+  }
+
+  // Collision helpers
+  function circleRectCollision(cx, cy, cr, rx, ry, rw, rh) {
+    // Find closest point to circle center within rectangle
+    let closestX = Math.max(rx, Math.min(cx, rx + rw));
+    let closestY = Math.max(ry, Math.min(cy, ry + rh));
+    // Calculate distance
+    let dx = cx - closestX;
+    let dy = cy - closestY;
+    return (dx * dx + dy * dy) < cr * cr;
+  }
+
+  function rectRectCollision(r1x, r1y, r1w, r1h, r2x, r2y, r2w, r2h) {
+    return r1x < r2x + r2w && r1x + r1w > r2x &&
+           r1y < r2y + r2h && r1y + r1h > r2y;
+  }
+
+  // Update game logic
+  function update() {
+    if (paused) return;
+
+    updatePlayerMovement();
+    spawnEnemies();
+
+    // Update bullets
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      const b = bullets[i];
+      b.update();
+      if (b.x > W) {
+        bullets.splice(i, 1);
+        continue;
+      }
+      // Check collision with enemies
+      for (let j = enemies.length - 1; j >= 0; j--) {
+        const e = enemies[j];
+        if (circleRectCollision(b.x, b.y, b.radius, e.x - e.size/2, e.y - e.size/2, e.size, e.size)) {
+          e.health--;
+          if (!muted) sounds.explosion.play();
+          bullets.splice(i, 1);
+          if (e.health <= 0) {
+            score += e.type === "big" ? 30 : 10;
+            enemies.splice(j, 1);
+          }
+          updateHUD();
+          break;
+        }
+      }
+    }
+
+    // Update enemies
+    // Update enemies
+for (let i = enemies.length - 1; i >= 0; i--) {
+  const e = enemies[i];
+  e.update();
+
+  // Enemy off screen left
+  if (e.x < -e.size) {
+    // Enemy passed player without collision, deduct health
+    player.health--;
+    player.flashTime = 30;
+    if (!muted) sounds.explosion.play();
+
+    enemies.splice(i, 1);
+    
+    if (player.health <= 0) {
+      gameOver();
+      return;
+    }
+    updateHUD();
+    continue;
+  }
+
+  // Check collision with player
+  if (rectRectCollision(player.x, player.y, player.width, player.height,
+                        e.x - e.size/2, e.y - e.size/2, e.size, e.size)) {
+    enemies.splice(i, 1);
+    player.health--;
+    player.flashTime = 30;
+    if (!muted) sounds.explosion.play();
+    if (player.health <= 0) {
+      gameOver();
+      return;
+    }
+    updateHUD();
+  }
+}
+
+
+    // Update shockwaves
+    for (let i = shockwaves.length - 1; i >= 0; i--) {
+      const s = shockwaves[i];
+      if (s.update()) {
+        shockwaves.splice(i, 1);
+      } else {
+        // Check enemies inside shockwave radius
+        for (let j = enemies.length - 1; j >= 0; j--) {
+          const e = enemies[j];
+          let dx = e.x - s.x;
+          let dy = e.y - s.y;
+          if (Math.sqrt(dx*dx + dy*dy) < s.radius) {
+            score += e.type === "big" ? 30 : 10;
+            enemies.splice(j, 1);
+            updateHUD();
+          }
+        }
+      }
+    }
+
+    // Update weather elements
+    if (weather === "sunny") {
+      clouds.forEach(c => c.update());
+    } else if (weather === "night") {
+      stars.forEach(s => s.update());
+    } else if (weather === "rainy") {
+      raindrops.forEach(r => r.update());
+    }
+  }
+
+  // Draw everything
+  function draw() {
+    // Background by weather
+    if (weather === "sunny") {
+      ctx.fillStyle = "#87ceeb";
+      ctx.fillRect(0, 0, W, H);
+      clouds.forEach(c => c.draw(ctx));
+    } else if (weather === "night") {
+      ctx.fillStyle = "#001022";
+      ctx.fillRect(0, 0, W, H);
+      stars.forEach(s => s.draw(ctx));
+    } else if (weather === "rainy") {
+      ctx.fillStyle = "#2f4f6f";
+      ctx.fillRect(0, 0, W, H);
+      raindrops.forEach(r => r.draw(ctx));
+      drawLightning();
+    }
+
+    // Draw player
+    drawPlayer();
+
+    // Draw bullets
+    bullets.forEach(b => b.draw(ctx));
+
+    // Draw enemies
+    enemies.forEach(e => e.draw(ctx));
+
+    // Draw shockwaves
+    shockwaves.forEach(s => s.draw(ctx));
+
+    // Flash player on damage
+    flashPlayer();
+
+    // Draw score & health handled by HUD elements
+  }
+
+  // Lightning effect for rainy weather
+  let lightningTimer = 0;
+  function drawLightning() {
+    if (lightningTimer <= 0 && Math.random() < 0.005) {
+      lightningTimer = 10 + Math.random() * 15;
+    }
+    if (lightningTimer > 0) {
+      ctx.fillStyle = `rgba(255,255,255,${0.3 + Math.random() * 0.5})`;
+      ctx.fillRect(0, 0, W, H);
+      lightningTimer--;
+    }
+  }
+
+  // Game over logic
+  function gameOver() {
+    paused = true;
+    sounds.bgMusic.stop();
+    alert(`Game Over!\nYour score: ${score}\nHigh score: ${highScore}`);
+    if (score > highScore) {
+      highScore = score;
+      localStorage.setItem("flyingShooterHighScore", highScore);
+    }
+    resetGame();
+    paused = false;
+    if (!muted) sounds.bgMusic.play();
+  }
+
+  // Main game loop
+  function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // Init
+  setDifficulty("easy");
+  setWeather("sunny");
+  updateHUD();
+  resetGame();
+  if (!muted) sounds.bgMusic.play();
+  loop();
+
+  // Instructions on controls in console
+  console.log(`Controls:
+WASD to move smoothly
+Left Click to shoot upwards
+Right Click to shockwave (clear enemies)
+Z: Sunny weather
+X: Night weather
+C: Rainy weather
+R: Restart game
+1: Easy difficulty
+2: Medium difficulty
+3: Hard difficulty
+Pause & Mute buttons on top-right`);
+
+})();
+</script>
+</body>
+</html>
